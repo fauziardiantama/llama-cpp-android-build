@@ -1,0 +1,71 @@
+name: Build llama.cpp for Android arm64-v8a (Cortex-A53 / ARMv8.0)
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_url:
+        description: 'Git repository URL to build'
+        required: false
+        default: 'https://github.com/ggml-org/llama.cpp.git'
+      git_ref:
+        description: 'Branch or tag to build'
+        required: false
+        default: 'master'
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Locate Android NDK
+        id: ndk
+        run: |
+          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$NDK_PATH" ] || [ ! -d "$NDK_PATH" ]; then
+            NDK_PATH=$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          fi
+          echo "ndk_path=$NDK_PATH" >> "$GITHUB_OUTPUT"
+          echo "Using NDK: $NDK_PATH"
+
+      - name: Clone llama.cpp
+        run: |
+          REPO_URL="${{ github.event.inputs.repo_url || 'https://github.com/ggml-org/llama.cpp.git' }}"
+          GIT_REF="${{ github.event.inputs.git_ref || 'master' }}"
+          git clone --depth 1 --branch "$GIT_REF" "$REPO_URL" llama.cpp
+
+      - name: Configure CMake (Android arm64-v8a / API 30 / Static)
+        run: |
+          cmake -S llama.cpp -B build-android \
+            -DCMAKE_TOOLCHAIN_FILE="${{ steps.ndk.outputs.ndk_path }}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-30 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_NATIVE=OFF \
+            -DGGML_OPENMP=OFF \
+            -DGGML_LLAMAFILE=OFF \
+            -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF
+
+      - name: Build llama-cli, llama-server, llama-bench
+        run: |
+          cmake --build build-android --config Release --target llama-cli llama-server llama-bench -j$(nproc)
+
+      - name: Package binaries
+        run: |
+          mkdir -p dist
+          cp build-android/bin/llama-cli dist/
+          cp build-android/bin/llama-server dist/
+          cp build-android/bin/llama-bench dist/
+          "${{ steps.ndk.outputs.ndk_path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" dist/*
+          ls -lh dist/
+          tar -czvf llama-cpp-android-arm64-v8a.tar.gz -C dist .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-cpp-android-arm64-v8a
+          path: |
+            llama-cpp-android-arm64-v8a.tar.gz
+            dist/*
